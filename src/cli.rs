@@ -17,6 +17,20 @@ pub struct Args {
     pub properties: Option<CString>,
 }
 
+impl Args {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.mode == Mode::Wayland {
+            if self.remote.is_some() {
+                return Err("--remote is only valid with --pipewire".into());
+            }
+            if self.properties.is_some() {
+                return Err("--properties is only valid with --pipewire".into());
+            }
+        }
+        Ok(())
+    }
+}
+
 pub fn usage() {
     eprintln!(
         concat!(
@@ -34,9 +48,17 @@ pub fn usage() {
     );
 }
 
+fn next_cstring(
+    args: &mut impl Iterator<Item = String>,
+    flag: &str,
+    name: &str,
+) -> Result<CString, String> {
+    let v = args.next().ok_or_else(|| format!("{flag} requires a value"))?;
+    CString::new(v).map_err(|_| format!("{name} contains null byte"))
+}
+
 pub fn parse_args() -> Result<Args, String> {
-    let mut raw: Vec<String> = std::env::args().collect();
-    raw.remove(0);
+    let mut raw = std::env::args().skip(1);
 
     let mut mode = None;
     let mut sandbox_engine = None;
@@ -44,10 +66,10 @@ pub fn parse_args() -> Result<Args, String> {
     let mut instance_id = None;
     let mut remote = None;
     let mut properties = None;
+    let mut socket_path = None;
 
-    let mut i = 0;
-    while i < raw.len() {
-        match raw[i].as_str() {
+    while let Some(arg) = raw.next() {
+        match arg.as_str() {
             "-w" | "--wayland" => {
                 if mode == Some(Mode::PipeWire) {
                     return Err("cannot specify both --wayland and --pipewire".into());
@@ -61,76 +83,53 @@ pub fn parse_args() -> Result<Args, String> {
                 mode = Some(Mode::PipeWire);
             }
             "-e" | "--sandbox-engine" => {
-                i += 1;
-                let v = raw.get(i).ok_or("--sandbox-engine requires a value")?;
-                sandbox_engine =
-                    Some(CString::new(v.as_bytes()).map_err(|_| "engine name contains null byte")?);
+                sandbox_engine = Some(next_cstring(&mut raw, "--sandbox-engine", "engine name")?);
             }
             "-a" | "--app-id" => {
-                i += 1;
-                let v = raw.get(i).ok_or("--app-id requires a value")?;
-                app_id =
-                    Some(CString::new(v.as_bytes()).map_err(|_| "app-id contains null byte")?);
+                app_id = Some(next_cstring(&mut raw, "--app-id", "app-id")?);
             }
             "-i" | "--instance-id" => {
-                i += 1;
-                let v = raw.get(i).ok_or("--instance-id requires a value")?;
-                instance_id = Some(
-                    CString::new(v.as_bytes()).map_err(|_| "instance-id contains null byte")?,
-                );
+                instance_id = Some(next_cstring(&mut raw, "--instance-id", "instance-id")?);
             }
             "-r" | "--remote" => {
-                i += 1;
-                let v = raw.get(i).ok_or("--remote requires a value")?;
-                remote =
-                    Some(CString::new(v.as_bytes()).map_err(|_| "remote name contains null byte")?);
+                remote = Some(next_cstring(&mut raw, "--remote", "remote name")?);
             }
             "-P" | "--properties" => {
-                i += 1;
-                let v = raw.get(i).ok_or("--properties requires a value")?;
-                properties =
-                    Some(CString::new(v.as_bytes()).map_err(|_| "properties contains null byte")?);
+                properties = Some(next_cstring(&mut raw, "--properties", "properties")?);
             }
             "-h" | "--help" => {
                 usage();
                 std::process::exit(0);
             }
             "--" => {
-                i += 1;
+                socket_path = raw.next();
                 break;
             }
             other if other.starts_with('-') => {
                 return Err(format!("unexpected argument: {other}"));
             }
-            _ => break,
-        }
-        i += 1;
-    }
-
-    let mode = mode.unwrap_or(Mode::Wayland);
-    if mode == Mode::Wayland {
-        if remote.is_some() {
-            return Err("--remote is only valid with --pipewire".into());
-        }
-        if properties.is_some() {
-            return Err("--properties is only valid with --pipewire".into());
+            _ => {
+                socket_path = Some(arg);
+                break;
+            }
         }
     }
 
-    let path = raw.get(i).ok_or("missing SOCKET_PATH")?;
-    i += 1;
+    let path = socket_path.ok_or("missing SOCKET_PATH")?;
 
-    if i < raw.len() {
-        return Err(format!("unexpected positional argument: {}", raw[i]));
+    if let Some(extra) = raw.next() {
+        return Err(format!("unexpected positional argument: {extra}"));
     }
 
-    Ok(Args {
-        mode,
+    let args = Args {
+        mode: mode.unwrap_or(Mode::Wayland),
         socket_path: PathBuf::from(path),
         sandbox_engine,
         app_id,
         instance_id,
         remote,
         properties,
-    })
+    };
+    args.validate()?;
+    Ok(args)
 }
