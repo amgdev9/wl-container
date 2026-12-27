@@ -2,8 +2,9 @@
 
 include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 
+mod pw;
+
 use std::ffi::{CStr, CString};
-use std::io::pipe;
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
 use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
@@ -43,18 +44,6 @@ static SHOULD_EXIT: AtomicBool = AtomicBool::new(false);
 
 extern "C" fn handle_signal(_: i32) {
     SHOULD_EXIT.store(true, Ordering::SeqCst);
-}
-
-extern "C" {
-    fn pw_run_security_context(
-        listen_fd: RawFd,
-        close_fd: RawFd,
-        remote: *const std::os::raw::c_char,
-        properties: *const std::os::raw::c_char,
-        sandbox_engine: *const std::os::raw::c_char,
-        app_id: *const std::os::raw::c_char,
-        instance_id: *const std::os::raw::c_char,
-    ) -> std::os::raw::c_int;
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -374,20 +363,11 @@ impl Drop for Socket {
     }
 }
 
-enum RunError {
-    Message(String),
-    Reported,
-}
-
-fn cstr_ptr(s: Option<&CStr>) -> *const std::os::raw::c_char {
-    s.map_or(std::ptr::null(), CStr::as_ptr)
-}
-
-fn run(args: Args) -> Result<(), RunError> {
-    let _socket = Socket::new(args.socket_path).map_err(RunError::Message)?;
+fn run(args: Args) -> Result<(), String> {
+    let _socket = Socket::new(args.socket_path)?;
     let listen_fd = _socket.listen_fd();
 
-    let (_r, _w) = pipe().map_err(|e| RunError::Message(format!("creating pipe: {e}")))?;
+    let (_r, _w) = std::io::pipe().map_err(|e| format!("creating pipe: {e}"))?;
 
     match args.mode {
         Mode::Wayland => {
@@ -406,8 +386,7 @@ fn run(args: Args) -> Result<(), RunError> {
                     args.app_id.as_deref(),
                     args.instance_id.as_deref(),
                 )
-            }
-            .map_err(RunError::Message)?;
+            }?;
 
             loop {
                 let mut pfd = libc::pollfd {
@@ -424,7 +403,7 @@ fn run(args: Args) -> Result<(), RunError> {
                             }
                             continue;
                         }
-                        return Err(RunError::Message(format!("poll failed: {err}")));
+                        return Err(format!("poll failed: {err}"));
                     }
                     _ => break,
                 }
@@ -432,20 +411,17 @@ fn run(args: Args) -> Result<(), RunError> {
         }
         Mode::PipeWire => {
             let close_fd: OwnedFd = _w.into();
-            let res = unsafe {
-                pw_run_security_context(
+            unsafe {
+                pw::run_security_context(
                     listen_fd,
                     close_fd.as_raw_fd(),
-                    cstr_ptr(args.remote.as_deref()),
-                    cstr_ptr(args.properties.as_deref()),
-                    cstr_ptr(args.sandbox_engine.as_deref()),
-                    cstr_ptr(args.app_id.as_deref()),
-                    cstr_ptr(args.instance_id.as_deref()),
+                    args.remote.as_deref(),
+                    args.properties.as_deref(),
+                    args.sandbox_engine.as_deref(),
+                    args.app_id.as_deref(),
+                    args.instance_id.as_deref(),
                 )
-            };
-            if res != 0 {
-                return Err(RunError::Reported);
-            }
+            }?;
         }
     }
 
@@ -459,14 +435,8 @@ fn main() {
         std::process::exit(1);
     });
 
-    match run(args) {
-        Ok(()) => {}
-        Err(RunError::Message(e)) => {
-            eprintln!("error: {e}");
-            std::process::exit(1);
-        }
-        Err(RunError::Reported) => {
-            std::process::exit(1);
-        }
+    if let Err(e) = run(args) {
+        eprintln!("error: {e}");
+        std::process::exit(1);
     }
 }

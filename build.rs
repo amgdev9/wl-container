@@ -22,7 +22,21 @@ fn main() {
         &obj.to_string_lossy(),
     ]);
 
-    // 2b. Compile the PipeWire security context helper into a static lib
+    // 3. Write wrapper.h into OUT_DIR for bindgen
+    let wrapper = out.join("wrapper.h");
+    std::fs::write(
+        &wrapper,
+        concat!(
+            "#include <wayland-client-core.h>\n",
+            "#include <wayland-client-protocol.h>\n",
+            "#include \"security-context-v1.h\"\n",
+            "#include <pipewire/pipewire.h>\n",
+            "#include <pipewire/extensions/security-context.h>\n",
+            "#include <spa/utils/result.h>\n",
+        ),
+    ).expect("write wrapper.h");
+
+    // 4. Generate Rust FFI bindings with bindgen
     let pw_cflags = pkg_config_cflags("libpipewire-0.3").unwrap_or_else(|| {
         vec![
             "-I/usr/include/pipewire-0.3".to_string(),
@@ -30,31 +44,14 @@ fn main() {
             "-D_REENTRANT".to_string(),
         ]
     });
-    let pw_obj = out.join("pw_secctx.o");
-    let mut pw_cc_args: Vec<String> = vec!["-c".into(), "-fPIC".into()];
-    pw_cc_args.extend(pw_cflags);
-    pw_cc_args.push("src/pw_secctx.c".into());
-    pw_cc_args.push("-o".into());
-    pw_cc_args.push(pw_obj.to_string_lossy().into_owned());
-    let pw_cc_refs: Vec<&str> = pw_cc_args.iter().map(String::as_str).collect();
-    run(&cc, &pw_cc_refs);
-    run("ar", [
-        "crs",
-        &out.join("libpw-secctx.a").to_string_lossy(),
-        &pw_obj.to_string_lossy(),
-    ]);
 
-    // 3. Write wrapper.h into OUT_DIR for bindgen
-    let wrapper = out.join("wrapper.h");
-    std::fs::write(
-        &wrapper,
-        b"#include <wayland-client-core.h>\n#include <wayland-client-protocol.h>\n#include \"security-context-v1.h\"\n",
-    ).expect("write wrapper.h");
-
-    // 4. Generate Rust FFI bindings with bindgen
     let bindings = bindgen::Builder::default()
         .header(wrapper.to_string_lossy())
         .clang_arg(format!("-I{}", out.display()))
+        .clang_args(&pw_cflags)
+        .allowlist_function("^(wl|wp|pw|spa)_.*")
+        .allowlist_type("^(wl|wp|pw|spa)_.*")
+        .allowlist_var("^(wl|wp|pw|spa|WL|WP|PW|SPA)_.*")
         .blocklist_item("FP_NAN")
         .blocklist_item("FP_INFINITE")
         .blocklist_item("FP_ZERO")
@@ -69,11 +66,9 @@ fn main() {
     // 5. Linker directives
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-lib=static=security-context-v1");
-    println!("cargo:rustc-link-lib=static=pw-secctx");
     println!("cargo:rustc-link-lib=wayland-client");
     println!("cargo:rustc-link-lib=pipewire-0.3");
     println!("cargo:rerun-if-changed={}", xml.display());
-    println!("cargo:rerun-if-changed=src/pw_secctx.c");
 }
 
 fn pkg_config_cflags(lib: &str) -> Option<Vec<String>> {
