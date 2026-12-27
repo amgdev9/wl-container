@@ -1,11 +1,11 @@
 pkgname=wl-container
 pkgver=1.0.0
 pkgrel=1
-pkgdesc='Create Wayland socket for containers via wp_security_context_manager_v1'
+pkgdesc='Create Wayland or PipeWire security-context sockets for containers'
 arch=('x86_64' 'aarch64')
 url='https://github.com/amgdev9/wl-container'
 license=('MIT')
-depends=('wayland')
+depends=('wayland' 'libpipewire')
 makedepends=('cargo' 'clang' 'wayland-protocols')
 options=('!debug' 'strip')
 source=("$pkgname-main.tar.gz::https://github.com/amgdev9/wl-container/archive/main.tar.gz")

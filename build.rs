@@ -22,6 +22,28 @@ fn main() {
         &obj.to_string_lossy(),
     ]);
 
+    // 2b. Compile the PipeWire security context helper into a static lib
+    let pw_cflags = pkg_config_cflags("libpipewire-0.3").unwrap_or_else(|| {
+        vec![
+            "-I/usr/include/pipewire-0.3".to_string(),
+            "-I/usr/include/spa-0.2".to_string(),
+            "-D_REENTRANT".to_string(),
+        ]
+    });
+    let pw_obj = out.join("pw_secctx.o");
+    let mut pw_cc_args: Vec<String> = vec!["-c".into(), "-fPIC".into()];
+    pw_cc_args.extend(pw_cflags);
+    pw_cc_args.push("src/pw_secctx.c".into());
+    pw_cc_args.push("-o".into());
+    pw_cc_args.push(pw_obj.to_string_lossy().into_owned());
+    let pw_cc_refs: Vec<&str> = pw_cc_args.iter().map(String::as_str).collect();
+    run(&cc, &pw_cc_refs);
+    run("ar", [
+        "crs",
+        &out.join("libpw-secctx.a").to_string_lossy(),
+        &pw_obj.to_string_lossy(),
+    ]);
+
     // 3. Write wrapper.h into OUT_DIR for bindgen
     let wrapper = out.join("wrapper.h");
     std::fs::write(
@@ -47,8 +69,29 @@ fn main() {
     // 5. Linker directives
     println!("cargo:rustc-link-search=native={}", out.display());
     println!("cargo:rustc-link-lib=static=security-context-v1");
+    println!("cargo:rustc-link-lib=static=pw-secctx");
     println!("cargo:rustc-link-lib=wayland-client");
+    println!("cargo:rustc-link-lib=pipewire-0.3");
     println!("cargo:rerun-if-changed={}", xml.display());
+    println!("cargo:rerun-if-changed=src/pw_secctx.c");
+}
+
+fn pkg_config_cflags(lib: &str) -> Option<Vec<String>> {
+    for tool in ["pkg-config", "pkgconf"] {
+        if let Ok(output) = std::process::Command::new(tool)
+            .args(["--cflags", lib])
+            .output()
+        {
+            if output.status.success() {
+                let text = String::from_utf8_lossy(&output.stdout);
+                let flags: Vec<String> = text.split_whitespace().map(str::to_string).collect();
+                if !flags.is_empty() {
+                    return Some(flags);
+                }
+            }
+        }
+    }
+    None
 }
 
 fn run<'a>(cmd: &str, args: impl AsRef<[&'a str]>) {
